@@ -1,14 +1,10 @@
 # excavator-operator-analysis
 
-ショベルカー操作ログ（ExtractedFeatures.csv）から経路ごとに6つの特徴量を計算し，
-熟練者の基準との差をもとに初心者の操作を k-means で分類する研究用コード．
-主成分分析（PCA）は今後追加予定．
-
-実装は，Claude と作成した設計書（非公開）に従う．
+ショベルカーの操作ログから経路ごとに7つの特徴量を計算し，熟練者の操作を基準にして，
+初心者の操作を k-means（k = 3）で分類する研究用コード．
 
 ## 環境
-- Python 3.12 / scikit-learn 1.9.1（`requirements.txt`）
-- GPU は不要（sklearn の KMeans は CPU 専用．11経路で約30秒）
+Python 3.12 / scikit-learn 1.9.1．GPU は不要（全経路で約30秒）．
 
 ```
 python -m venv .venv && source .venv/bin/activate
@@ -16,11 +12,28 @@ pip install -r requirements.txt
 ```
 
 ## データ
-`ExtractedFeatures.csv` はリポジトリに含めない．入手元: （ここに書く）
-`data/ExtractedFeatures.csv` に置く．
+ログ `ExtractedFeatures.csv` はリポジトリに含めていない．
+[InvRL_Auto-Evaluate](https://github.com/pranavAL/InvRL_Auto-Evaluate/blob/main/datasets/ExtractedFeatures.csv)
+から入手し，`data/ExtractedFeatures.csv` に置く．
+
+## 実行
+```
+python -m excavator_kmeans.run [ログのCSV] [出力先]    # 既定: data/ExtractedFeatures.csv, outputs/
+pytest
+```
+
+`outputs/` に経路ごと（`XX` = 01〜11）に次のファイルができる．
+
+| ファイル | 内容 |
+|---|---|
+| `result_routeXX.csv` | 各操作者のクラスタ番号と特徴量 |
+| `centers_routeXX.csv` | クラスタごとの人数と中心（元の単位） |
+| `summary.csv` | 経路ごとの目的関数値 J |
 
 ## 構成
-- `src/features/`  設計書 2〜7節（利用者・経路・特徴量）
-- `src/clustering/` 設計書 8〜10節（標準化と k-means）
-- `src/pca/`        今後追加
-- `tests/`          設計書 11節のテスト
+- `excavator_kmeans/data.py`       ログの読み込み，操作者・経路の整理，熟練者の判定
+- `excavator_kmeans/features.py`   行ごとの量，バケットの動作の区切り，特徴量，熟練者の基準
+- `excavator_kmeans/dataset.py`    経路ごとの特徴量データセット
+- `excavator_kmeans/clustering.py` 前処理と k-means
+- `excavator_kmeans/run.py`        全経路の実行
+- `tests/`                         テスト

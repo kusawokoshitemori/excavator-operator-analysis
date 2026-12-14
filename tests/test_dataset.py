@@ -1,52 +1,70 @@
-"""設計書 11-2, 11-3（実データが data/ と outputs/ にあるときだけ実行）"""
+"""データ全体の確認と k-means の再現性．データが無いときは飛ばす．"""
+import os
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import pytest
 
-from src import config as C
-from src.features.core import load_log, split_users, prepare_user
+from excavator_kmeans.clustering import cluster_route
+from excavator_kmeans.config import EXPERT_TH, N_ROUTES
+from excavator_kmeans.data import build_operators, load_log, reference_experts
+from excavator_kmeans.dataset import route_features
 
-ROOT = Path(__file__).resolve().parents[1]
-CSV = ROOT / "data" / "ExtractedFeatures.csv"
-OUT = ROOT / "outputs"
-pytestmark = pytest.mark.skipif(not CSV.exists(), reason="data/ExtractedFeatures.csv がありません")
-
-EXPECTED_N = {1: 37, 2: 36, 3: 36, 4: 35}
-EXPECTED_N.update({r: 35 for r in range(5, 12)})
+CSV = Path(os.environ.get("EXCAVATOR_CSV", "data/ExtractedFeatures.csv"))
+pytestmark = pytest.mark.skipif(not CSV.exists(), reason="データが置かれていない")
 
 
 @pytest.fixture(scope="module")
-def users():
-    return [prepare_user(u) for u in split_users(load_log(CSV))]
+def ops():
+    return build_operators(load_log(CSV))
 
 
-def test_users_and_exclusions(users):
-    by = {u["num"]: u for u in users}
-    assert [n for n, u in by.items() if u["is_expert"]] == [6, 14, 19, 20, 28, 31, 36]
-    assert {n: len(u["slices"]) for n, u in by.items() if u["truncated_last"] and not u["is_expert"]} == {13: 3, 34: 1, 35: 0}
-    # 初心者7, 30 の経路11は除かない
-    assert len(by[7]["slices"]) == 11 and len(by[30]["slices"]) == 11
+@pytest.fixture(scope="module")
+def experts(ops):
+    return reference_experts(ops)
 
 
-@pytest.mark.parametrize("r", range(1, 12))
-def test_feature_files(r):
-    f = OUT / f"features_route{r:02d}.csv"
-    if not f.exists():
-        pytest.skip("features を先に作ってください")
-    df = pd.read_csv(f)
-    assert len(df) == EXPECTED_N[r]
-    assert (df.score >= C.EXPERT_TH).sum() == 5
-    assert np.isfinite(df[["f1", "f2", "f3", "f4", "f5", "f6"]].to_numpy()).all()
+@pytest.fixture(scope="module")
+def features(ops, experts):
+    return {r: route_features(ops, experts, r) for r in range(1, N_ROUTES + 1)}
 
 
-def test_kmeans_deterministic(tmp_path):
-    from src.clustering.run import run_route
-    if not (OUT / "features_route08.csv").exists():
-        pytest.skip("features を先に作ってください")
-    run_route(8, OUT, tmp_path)
-    a = pd.read_csv(tmp_path / "result_route08.csv")
-    run_route(8, OUT, tmp_path)
-    b = pd.read_csv(tmp_path / "result_route08.csv")
-    assert (a.cluster.to_numpy() == b.cluster.to_numpy()).all()
+def test_reference_experts(experts):
+    assert [e.number for e in experts] == [6, 14, 19, 28, 31]
+
+
+def test_row_counts(features):
+    expected = {1: 37, 2: 36, 3: 36}
+    expected.update({r: 35 for r in range(4, N_ROUTES + 1)})
+    assert {r: len(f) for r, f in features.items()} == expected
+
+
+def test_excluded_paths_and_experts(ops, features):
+    dropped = {(o.number, r) for o in ops for r in range(1, o.n_paths + 1) if r not in o.paths}
+    assert {(13, 4), (34, 2), (35, 1)} <= dropped
+    by_number = {o.number: o.session_id for o in ops}
+    for r, f in features.items():
+        assert not {by_number[20], by_number[36]} & set(f["session_id"])
+        for n, rr in [(13, 4), (34, 2), (35, 1)]:
+            if r == rr:
+                assert by_number[n] not in set(f["session_id"])
+
+
+def test_five_experts_each_route(features):
+    for f in features.values():
+        assert (f["score"] >= EXPERT_TH).sum() == 5
+
+
+def test_positive_ratios(features):
+    for f in features.values():
+        assert (f[["f1", "f4", "f6", "f7"]] > 0).all().all()
+
+
+def test_kmeans_is_reproducible(features):
+    f = features[10]
+    a, _, Ja = cluster_route(f, 10)
+    b, _, Jb = cluster_route(f, 10)
+    assert Ja == Jb
+    assert (a["cluster"].to_numpy() == b["cluster"].to_numpy()).all()
+    assert set(a["cluster"]) == {1, 2, 3}

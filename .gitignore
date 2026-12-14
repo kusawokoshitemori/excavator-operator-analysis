@@ -1,4 +1,4 @@
-# データ（公開しない．入手元は README を参照）
+# データ（公開しない）
 data/*
 !data/.gitkeep
 # 出力
@@ -11,5 +11,5 @@ __pycache__/
 .pytest_cache/
 .DS_Store
 
-# 設計書（Claude と作成した実装用メモ．公開しない）
+# ローカルのみ（公開しない）
 docs/

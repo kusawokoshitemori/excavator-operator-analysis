@@ -8,32 +8,33 @@ from excavator_kmeans.features import (count_v_rises, make_path, path_features,
 
 
 def pressures_from_blr(blr):
-    """S = 1 で BLR が与えた値になる接地圧（FL, FR, RL, RR）．"""
-    b = np.asarray(blr, dtype=float)
-    return np.stack([(1 + b) / 4, (1 - b) / 4, (1 + b) / 4, (1 - b) / 4], axis=1)
+    """合計 S = 1 で BLR が与えた値になる接地圧（FL, FR, RL, RR）．"""
+    blr = np.asarray(blr, dtype=float)
+    return np.stack([(1 + blr) / 4, (1 - blr) / 4, (1 + blr) / 4, (1 - blr) / 4], axis=1)
 
 
-def path_after(prev, theta=None, h=None, blr=None):
-    """直前の経路の最後の行（prev）を付けて差を求め，その後の行だけを経路として返す．"""
-    n = len(next(v for v in (theta, h, blr) if v is not None))
-    th = np.r_[prev.get("theta", 0.0), theta if theta is not None else np.zeros(n)]
-    hh = np.r_[prev.get("h", 0.0), h if h is not None else np.zeros(n)]
-    bb = np.r_[prev.get("blr", 0.0), blr if blr is not None else np.zeros(n)]
-    rq = row_quantities(th, hh, pressures_from_blr(bb))
-    return make_path(rq, 1, n + 1)
+def path_after(previous_last_row, theta=None, h=None, blr=None):
+    """直前の経路の最後の行（previous_last_row）を付けて差を求め，その後の行だけを経路として返す．"""
+    n_rows = len(next(values for values in (theta, h, blr) if values is not None))
+    all_theta = np.r_[previous_last_row.get("theta", 0.0), theta if theta is not None else np.zeros(n_rows)]
+    all_h = np.r_[previous_last_row.get("h", 0.0), h if h is not None else np.zeros(n_rows)]
+    all_blr = np.r_[previous_last_row.get("blr", 0.0), blr if blr is not None else np.zeros(n_rows)]
+    row_values = row_quantities(all_theta, all_h, pressures_from_blr(all_blr))
+    return make_path(row_values, 1, n_rows + 1)
 
 
-def base(**kw):
-    b = {"B1": 1.0, "D": 1.0, "B4": 1.0, "B6": 1.0, "B7": 1.0}
-    b.update(kw)
-    return b
+def baseline(**given):
+    """基準の値（与えなかったものは 1.0）．"""
+    values = {"B1": 1.0, "D": 1.0, "B4": 1.0, "B6": 1.0, "B7": 1.0}
+    values.update(given)
+    return values
 
 
 def test_segment_x2_x3():
     dh = np.array([0.05, 0.03, 0, -0.04, -0.02, 0.06])
-    H, sig, _ = segment(dh)
+    H, sigma, _ = segment(dh)
     assert np.allclose(H, [0.08, -0.06, 0.06])
-    assert list(sig) == [1, -1, 1]
+    assert list(sigma) == [1, -1, 1]
     big = np.abs(H) >= 0.2 * 0.35
     assert list(big) == [True, False, False]
 
@@ -46,14 +47,14 @@ def test_segment_reversal_across_stop():
 def test_small_movements_skipped_between_big_ones():
     dh = np.array([0.30, -0.02, 0.30, -0.30])
     p = path_after({}, h=np.cumsum(dh))
-    f = path_features(p, base(D=1.0))
+    f = path_features(p, baseline(D=1.0))
     assert f["f2"] == 1 and f["f3"] == 1
 
 
 def test_x2_x3_from_first_example():
     dh = np.array([0.05, 0.03, 0, -0.04, -0.02, 0.06])
     p = path_after({}, h=np.cumsum(dh))
-    f = path_features(p, base(D=0.35))
+    f = path_features(p, baseline(D=0.35))
     assert f["f2"] == 0 and f["f3"] == 2
 
 
@@ -68,19 +69,19 @@ def test_x5_first_row_unknown_not_counted():
 
 def test_x6():
     p = path_after({"blr": -0.10}, blr=[-0.08, -0.05, -0.07, -0.02])
-    f = path_features(p, base(B6=0.06))
+    f = path_features(p, baseline(B6=0.06))
     assert f["f6"] == pytest.approx(2.0)
 
 
 def test_x4():
     p = path_after({"theta": 0.30}, theta=[0.35, 0.20, 0.25])
-    f = path_features(p, base(B4=0.30))
+    f = path_features(p, baseline(B4=0.30))
     assert f["f4"] == pytest.approx(0.5)
 
 
 def test_x1():
     p = path_after({"theta": 0.30}, theta=[0.35, 0.20, 0.25])
-    f = path_features(p, base(B1=0.10))
+    f = path_features(p, baseline(B1=0.10))
     assert f["f1"] == pytest.approx(1.5)
 
 
@@ -89,7 +90,7 @@ def test_x7():
     assert np.allclose(p.dh, [0, 0.1, 0.2, 0.05, 0, -0.1, -0.25])
     H, _, peak = segment(p.dh)
     assert np.allclose(H, [0.35, -0.35]) and np.allclose(peak, [0.2, 0.25])
-    f = path_features(p, base(D=1.0, B7=0.1))
+    f = path_features(p, baseline(D=1.0, B7=0.1))
     assert f["f7"] == pytest.approx(2.25)
 
 

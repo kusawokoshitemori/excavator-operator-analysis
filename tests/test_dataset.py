@@ -2,8 +2,6 @@
 import os
 from pathlib import Path
 
-import numpy as np
-import pandas as pd
 import pytest
 
 from excavator_kmeans.clustering import cluster_route
@@ -11,60 +9,66 @@ from excavator_kmeans.config import EXPERT_TH, N_ROUTES
 from excavator_kmeans.data import build_operators, load_log, reference_experts
 from excavator_kmeans.dataset import route_features
 
-CSV = Path(os.environ.get("EXCAVATOR_CSV", "data/ExtractedFeatures.csv"))
-pytestmark = pytest.mark.skipif(not CSV.exists(), reason="データが置かれていない")
+LOG_CSV = Path(os.environ.get("EXCAVATOR_CSV", "data/ExtractedFeatures.csv"))
+pytestmark = pytest.mark.skipif(not LOG_CSV.exists(), reason="データが置かれていない")
 
 
 @pytest.fixture(scope="module")
-def ops():
-    return build_operators(load_log(CSV))
+def operators():
+    return build_operators(load_log(LOG_CSV))
 
 
 @pytest.fixture(scope="module")
-def experts(ops):
-    return reference_experts(ops)
+def expert_set(operators):
+    return reference_experts(operators)
 
 
 @pytest.fixture(scope="module")
-def features(ops, experts):
-    return {r: route_features(ops, experts, r) for r in range(1, N_ROUTES + 1)}
+def feature_tables(operators, expert_set):
+    """経路番号 -> その経路の特徴量の表．"""
+    return {route_number: route_features(operators, expert_set, route_number)
+            for route_number in range(1, N_ROUTES + 1)}
 
 
-def test_reference_experts(experts):
-    assert [e.number for e in experts] == [6, 14, 19, 28, 31]
+def test_reference_experts(expert_set):
+    assert [expert.number for expert in expert_set] == [6, 14, 19, 28, 31]
 
 
-def test_row_counts(features):
+def test_row_counts(feature_tables):
     expected = {1: 37, 2: 36, 3: 36}
-    expected.update({r: 35 for r in range(4, N_ROUTES + 1)})
-    assert {r: len(f) for r, f in features.items()} == expected
+    expected.update({route_number: 35 for route_number in range(4, N_ROUTES + 1)})
+    assert {route_number: len(table) for route_number, table in feature_tables.items()} == expected
 
 
-def test_excluded_paths_and_experts(ops, features):
-    dropped = {(o.number, r) for o in ops for r in range(1, o.n_paths + 1) if r not in o.paths}
-    assert {(13, 4), (34, 2), (35, 1)} <= dropped
-    by_number = {o.number: o.session_id for o in ops}
-    for r, f in features.items():
-        assert not {by_number[20], by_number[36]} & set(f["session_id"])
-        for n, rr in [(13, 4), (34, 2), (35, 1)]:
-            if r == rr:
-                assert by_number[n] not in set(f["session_id"])
+def test_excluded_paths_and_experts(operators, feature_tables):
+    dropped_paths = {(operator.number, path_number)
+                     for operator in operators
+                     for path_number in range(1, operator.n_recorded_paths + 1)
+                     if path_number not in operator.paths}
+    assert {(13, 4), (34, 2), (35, 1)} <= dropped_paths
+    session_id_of = {operator.number: operator.session_id for operator in operators}
+    for route_number, table in feature_tables.items():
+        session_ids = set(table["session_id"])
+        assert not {session_id_of[20], session_id_of[36]} & session_ids
+        for operator_number, dropped_route in [(13, 4), (34, 2), (35, 1)]:
+            if route_number == dropped_route:
+                assert session_id_of[operator_number] not in session_ids
 
 
-def test_five_experts_each_route(features):
-    for f in features.values():
-        assert (f["score"] >= EXPERT_TH).sum() == 5
+def test_five_experts_each_route(feature_tables):
+    for table in feature_tables.values():
+        assert (table["score"] >= EXPERT_TH).sum() == 5
 
 
-def test_positive_ratios(features):
-    for f in features.values():
-        assert (f[["f1", "f4", "f6", "f7"]] > 0).all().all()
+def test_positive_ratios(feature_tables):
+    for table in feature_tables.values():
+        assert (table[["f1", "f4", "f6", "f7"]] > 0).all().all()
 
 
-def test_kmeans_is_reproducible(features):
-    f = features[10]
-    a, _, Ja = cluster_route(f, 10)
-    b, _, Jb = cluster_route(f, 10)
-    assert Ja == Jb
-    assert (a["cluster"].to_numpy() == b["cluster"].to_numpy()).all()
-    assert set(a["cluster"]) == {1, 2, 3}
+def test_kmeans_is_reproducible(feature_tables):
+    table = feature_tables[10]
+    result_1, _, J_1 = cluster_route(table, 10)
+    result_2, _, J_2 = cluster_route(table, 10)
+    assert J_1 == J_2
+    assert (result_1["cluster"].to_numpy() == result_2["cluster"].to_numpy()).all()
+    assert set(result_1["cluster"]) == {1, 2, 3}

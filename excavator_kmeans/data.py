@@ -14,7 +14,7 @@ class Operator:
     number: int                 # ログに現れる順の番号（1 から）
     session_id: str
     score: float                # 最終的な点数（最後の行の点数）
-    n_paths: int                # 記録されている経路数
+    n_recorded_paths: int       # 記録されている経路数（= 最後の行の経路番号）
     paths: dict = field(default_factory=dict)   # 経路番号 -> PathData（除いた経路は含まない）
 
     @property
@@ -22,54 +22,61 @@ class Operator:
         return self.score >= EXPERT_TH
 
 
-def load_log(csv_path):
+def load_log(log_csv_path):
     """ExtractedFeatures.csv をそのまま読む（先頭の無名のインデックス列は捨てる）．"""
-    df = pd.read_csv(csv_path, index_col=0)
-    need = [COL_SESSION, COL_SCORE, COL_GOAL, COL_PATH_TIME, COL_THETA, COL_HEIGHT, *COL_PRESSURE]
-    missing = [c for c in need if c not in df.columns]
-    if missing:
-        raise ValueError(f"必要な列がありません: {missing}")
-    return df
+    log_table = pd.read_csv(log_csv_path, index_col=0)
+    required_columns = [COL_SESSION, COL_SCORE, COL_GOAL, COL_PATH_TIME, COL_THETA, COL_HEIGHT,
+                        *COL_PRESSURE]
+    missing_columns = [column for column in required_columns if column not in log_table.columns]
+    if missing_columns:
+        raise ValueError(f"必要な列がありません: {missing_columns}")
+    return log_table
 
 
-def split_paths(goal):
+def split_paths(goal_numbers):
     """目標の番号（1〜11）の値をそのまま経路番号とする．
 
     Current path time のリセットと目標の番号の切り替わりがずれている行（5か所）も，目標の番号に従う．
     """
-    return np.asarray(goal, dtype=float).astype(int)
+    return np.asarray(goal_numbers, dtype=float).astype(int)
 
 
-def is_truncated_last_path(path_no, path_time):
+def is_truncated_last_path(path_numbers, path_times):
     """最後の経路が途中で記録が途切れているか．
 
     最後の経路番号が N_ROUTES 未満，かつ最後の行の Current path time の増分が 1.0 s ちょうど．
     """
-    if path_no[-1] >= N_ROUTES or len(path_time) < 2:
+    if path_numbers[-1] >= N_ROUTES or len(path_times) < 2:
         return False
-    return bool(np.isclose(path_time[-1] - path_time[-2], 1.0, atol=1e-9))
+    return bool(np.isclose(path_times[-1] - path_times[-2], 1.0, atol=1e-9))
 
 
-def build_operators(df):
+def build_operators(log_table):
     """ログに現れる順に Operator を作る．"""
-    ops = []
-    for i, (sid, g) in enumerate(df.groupby(COL_SESSION, sort=False), start=1):
-        time = g[COL_PATH_TIME].to_numpy(dtype=float)
-        path_no = split_paths(g[COL_GOAL])
-        rq = row_quantities(g[COL_THETA], g[COL_HEIGHT], g[COL_PRESSURE])
-        last = int(path_no[-1])
+    operators = []
+    grouped_by_operator = log_table.groupby(COL_SESSION, sort=False)
+    for operator_number, (session_id, operator_log) in enumerate(grouped_by_operator, start=1):
+        path_times = operator_log[COL_PATH_TIME].to_numpy(dtype=float)
+        path_numbers = split_paths(operator_log[COL_GOAL])
+        # 差などの行ごとの量は，操作者の記録全体で続けて求める（経路の境目でも区切らない）
+        row_values = row_quantities(operator_log[COL_THETA], operator_log[COL_HEIGHT],
+                                    operator_log[COL_PRESSURE])
+        last_path_number = int(path_numbers[-1])
 
-        op = Operator(i, sid, float(g[COL_SCORE].iloc[-1]), last)
-        drop = last if is_truncated_last_path(path_no, time) else None
-        for r in range(1, last + 1):
-            if r == drop:
+        operator = Operator(operator_number, session_id, float(operator_log[COL_SCORE].iloc[-1]),
+                            last_path_number)
+        dropped_path_number = (last_path_number
+                               if is_truncated_last_path(path_numbers, path_times) else None)
+        for path_number in range(1, last_path_number + 1):
+            if path_number == dropped_path_number:
                 continue
-            idx = np.flatnonzero(path_no == r)
-            op.paths[r] = make_path(rq, idx[0], idx[-1] + 1)
-        ops.append(op)
-    return ops
+            row_indices = np.flatnonzero(path_numbers == path_number)
+            operator.paths[path_number] = make_path(row_values, row_indices[0], row_indices[-1] + 1)
+        operators.append(operator)
+    return operators
 
 
-def reference_experts(ops):
-    """基準・分類に使う熟練者 E（最終的な点数が閾値以上で，経路11まで記録がある）．"""
-    return [o for o in ops if o.is_expert and o.n_paths >= N_ROUTES]
+def reference_experts(operators):
+    """基準・分類に使う熟練者の集合 E（最終的な点数が閾値以上で，経路11まで記録がある）．"""
+    return [operator for operator in operators
+            if operator.is_expert and operator.n_recorded_paths >= N_ROUTES]

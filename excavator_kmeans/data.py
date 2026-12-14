@@ -23,7 +23,7 @@ class Operator:
 
 
 def load_log(log_csv_path):
-    """ExtractedFeatures.csv をそのまま読む（先頭の無名のインデックス列は捨てる）．"""
+    """ExtractedFeatures.csv を読み込み，分析に使う列が揃っているか確認する．"""
     log_table = pd.read_csv(log_csv_path, index_col=0)
     required_columns = [COL_SESSION, COL_SCORE, COL_GOAL, COL_PATH_TIME, COL_THETA, COL_HEIGHT,
                         *COL_PRESSURE]
@@ -34,17 +34,17 @@ def load_log(log_csv_path):
 
 
 def split_paths(goal_numbers):
-    """目標の番号（1〜11）の値をそのまま経路番号とする．
+    """列「Exercise Number of goals met」の値を経路番号とする（1〜11）．
 
-    Current path time のリセットと目標の番号の切り替わりがずれている行（5か所）も，目標の番号に従う．
+    Current path time のリセットと切り替わりがずれている行（5か所）も，この列に従う．
     """
     return np.asarray(goal_numbers, dtype=float).astype(int)
 
 
 def is_truncated_last_path(path_numbers, path_times):
-    """最後の経路が途中で記録が途切れているか．
+    """記録の途切れ（最後の経路が途中で終わっている）を確認する．
 
-    最後の経路番号が N_ROUTES 未満，かつ最後の行の Current path time の増分が 1.0 s ちょうど．
+    判定: 最後の経路番号が N_ROUTES 未満，かつ最後の行の Current path time の増分が 1.0 s ちょうど．
     """
     if path_numbers[-1] >= N_ROUTES or len(path_times) < 2:
         return False
@@ -52,7 +52,7 @@ def is_truncated_last_path(path_numbers, path_times):
 
 
 def build_operators(log_table):
-    """ログに現れる順に Operator を作る．"""
+    """ログを操作者ごとに分け，操作者ごとの経路データ（Operator）の一覧を作る．"""
     operators = []
     grouped_by_operator = log_table.groupby(COL_SESSION, sort=False)
     for operator_number, (session_id, operator_log) in enumerate(grouped_by_operator, start=1):

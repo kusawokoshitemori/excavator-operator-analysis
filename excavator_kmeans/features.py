@@ -1,11 +1,4 @@
-"""行ごとの量，バケットの動作の区切り，経路ごとの特徴量，熟練者の基準．
-
-記号はレポートに合わせている:
-  theta = バケット角度，h = バケット高さ，dh = 高さの差，dtheta = 角度の差，
-  V = 接地圧割合の変動指標，BLR = 左右の偏り，dBLR = 左右の偏りの差，
-  H = 動作の高さの変化，sigma = 動作の向き，peak = 動作の勢い（p_j），
-  D = 熟練者の最大の動作の大きさ，B1/B4/B6/B7 = 特徴量 x1/x4/x6/x7 の基準．
-"""
+"""行ごとの量，バケットの動作の区切り，経路ごとの特徴量，熟練者の基準"""
 from dataclasses import dataclass
 
 import numpy as np
@@ -13,23 +6,17 @@ import numpy as np
 from .config import BIG_RATIO, DELTA, V_TH
 
 
-# ---------------------------------------------------------------- 行ごとの量
 @dataclass
 class PathData:
-    """1つの経路の行ごとの量．求まらない行は NaN（長さはすべて T）．"""
-    theta: np.ndarray
-    dh: np.ndarray
-    dtheta: np.ndarray
-    V: np.ndarray
-    dBLR: np.ndarray
+    theta: np.ndarray    # バケット角度
+    dh: np.ndarray       # バケット高さの前の行との差
+    dtheta: np.ndarray   # バケット角度の前の行との差
+    V: np.ndarray        # 接地圧の割合の前の行からの変化量の合計（車体の揺れ）
+    dBLR: np.ndarray     # 左右の偏りの，前の行との差
 
 
 def row_quantities(theta, h, pressures):
-    """操作者の記録全体について，前の行との差などを求める．
-
-    先頭の行は差が無いので NaN．時間間隔では割らない．
-    pressures は (行数, 4) の接地圧（FL, FR, RL, RR）．
-    """
+    """特徴量を計算するための行ごとの量を求める"""
     theta = np.asarray(theta, dtype=float)
     h = np.asarray(h, dtype=float)
     pressures = np.asarray(pressures, dtype=float)
@@ -42,8 +29,9 @@ def row_quantities(theta, h, pressures):
     dh[1:] = np.diff(h)
     dtheta[1:] = np.diff(theta)
 
+    # V(接地圧割合の変動指標) と dBLR(左右の偏りの変化量) を求める
     pressure_sum = pressures.sum(axis=1)
-    pressure_ratios = pressures / pressure_sum[:, None]    # 各履帯の割合 r_i
+    pressure_ratios = pressures / pressure_sum[:, None]
     V[1:] = np.abs(np.diff(pressure_ratios, axis=0)).sum(axis=1)
     front_left, front_right, rear_left, rear_right = pressures.T
     BLR = (front_left + rear_left - front_right - rear_right) / pressure_sum
@@ -52,26 +40,22 @@ def row_quantities(theta, h, pressures):
 
 
 def make_path(row_values, start_row, end_row):
-    """row_quantities の結果から，行 start_row..end_row-1 を経路として切り出す．"""
+    """行ごとの量から経路のデータを作る"""
     return PathData(*(row_values[name][start_row:end_row]
                       for name in ("theta", "dh", "dtheta", "V", "dBLR")))
 
 
-# ---------------------------------------------------------------- 動作の区切り
 def direction(dh):
-    """上げ +1，下げ -1，止まり 0．"""
+    """dh の向きを定義する"""
     dh = np.asarray(dh, dtype=float)
     return np.where(dh >= DELTA, 1, np.where(dh <= -DELTA, -1, 0))
 
 
 def segment(dh):
-    """dh（求まる行だけ）を動作に区切る．(H, sigma, peak) を返す．
-
-    止まり（d=0）では区切らない．止まりを挟んで向きが変わっても反転とみなす．
-    """
+    """dh の向きが変わるごとに動作を区切り，動作ごとの量を返す"""
     row_directions = direction(dh)
-    H, sigma, peak = [0.0], [0], [0.0]      # 動作ごとの値（最後の要素が今の動作）
-    last_direction = 0                      # 直前の0でない向き
+    H, sigma, peak = [0.0], [0], [0.0]
+    last_direction = 0
     for row_dh, row_direction in zip(dh, row_directions):
         if row_direction != 0 and row_direction * last_direction == -1:
             H.append(0.0)
@@ -87,31 +71,27 @@ def segment(dh):
 
 
 def movements(path):
-    """経路の動作（dh が求まる行だけを使う）．"""
+    """NaN を除き segment を呼ぶ"""
     dh = path.dh[~np.isnan(path.dh)]
     return segment(dh)
 
 
-# ---------------------------------------------------------------- 経路の量
 def count_v_rises(V):
-    """2 <= t <= T で V(t) >= V_TH かつ V(t-1) < V_TH となる t の数．
-
-    V(t-1) が求まらない（NaN）ときは数えない．
-    """
+    """接地圧の割合が跳ねている回数を数える"""
     V = np.asarray(V, dtype=float)
     V_now, V_before = V[1:], V[:-1]
     return int(np.sum((V_now >= V_TH) & (V_before < V_TH)))
 
 
 def median_peak(path, D):
-    """大きい動作（|H_j| >= BIG_RATIO*D）の peak（p_j）の中央値．無ければ NaN．"""
+    """大きい動作の中央値を求める"""
     H, _, peak = movements(path)
     is_big = np.abs(H) >= BIG_RATIO * D
     return float(np.median(peak[is_big])) if is_big.any() else np.nan
 
 
 def expert_path_stats(path):
-    """熟練者1人・1経路について，基準の材料を求める．"""
+    """熟練者1人・1経路について，基準の材料を求める"""
     H, _, _ = movements(path)
     return {
         "theta_range": float(np.nanmax(path.theta) - np.nanmin(path.theta)),
@@ -123,10 +103,7 @@ def expert_path_stats(path):
 
 
 def baselines(expert_paths, route_number):
-    """熟練者の経路の集まりから基準 B1, D, B4, B6, B7 を求める．
-
-    0 になった基準があれば，経路番号と基準名を表示してエラーにする．
-    """
+    """熟練者の集合から得られる基準をまとめる"""
     stats = [expert_path_stats(path) for path in expert_paths]
     B1 = float(np.median([s["theta_range"] for s in stats]))
     D = float(np.median([s["max_abs_H"] for s in stats]))
@@ -143,7 +120,7 @@ def baselines(expert_paths, route_number):
 
 
 def path_features(path, baseline):
-    """操作者1人・1経路の特徴量 x1..x7（f1..f7）．x7 は大きい動作が無ければ NaN．"""
+    """操作者の特徴量を求める"""
     D = baseline["D"]
     H, sigma, _ = movements(path)
     abs_H = np.abs(H)
